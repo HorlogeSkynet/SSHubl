@@ -1,5 +1,6 @@
 """sshubl.ssh_utils test module"""
 
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -7,11 +8,48 @@ import uuid
 from pathlib import Path
 from unittest.mock import patch
 
-from ..sshubl.ssh_utils import ssh_forward
+from ..sshubl.ssh_utils import ssh_format_option, ssh_forward
+from ..sshubl.vendor import mslex
 
 
 class TestSshUtils(unittest.TestCase):
     """ssh_utils test cases"""
+
+    def test_ssh_format_option(self) -> None:
+        """ssh_format_option test cases on POSIX and Windows platforms"""
+        # numbers
+        self.assertEqual(
+            ssh_format_option("ServerAliveInterval", 60),
+            "-oServerAliveInterval=60",
+        )
+
+        # strings (without space)
+        self.assertEqual(
+            ssh_format_option("ControlMaster", "auto"),
+            "-oControlMaster=auto",
+        )
+        ## strings (with spaces, on POSIX)
+        with patch("SSHubl.sshubl.ssh_utils.platformlex", shlex):
+            self.assertEqual(
+                ssh_format_option("ProxyCommand", "exit 1"),
+                "-oProxyCommand='exit 1'",
+            )
+        ## strings (with spaces, on Windows)
+        with patch("SSHubl.sshubl.ssh_utils.platformlex", mslex):
+            self.assertEqual(
+                ssh_format_option("ProxyCommand", "exit 1"),
+                '-oProxyCommand="exit 1"',
+            )
+
+        # booleans
+        self.assertEqual(
+            ssh_format_option("NoHostAuthenticationForLocalhost", True),
+            "-oNoHostAuthenticationForLocalhost=yes",
+        )
+        self.assertEqual(
+            ssh_format_option("NoHostAuthenticationForLocalhost", False),
+            "-oNoHostAuthenticationForLocalhost=no",
+        )
 
     def test_ssh_forward(self) -> None:
         """ssh_forward test cases"""
