@@ -516,6 +516,7 @@ def ssh_check_master(identifier: uuid.UUID) -> bool:
     try:
         subprocess.check_call(
             get_base_ssh_cmd(identifier, ("-O", "check")),
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
