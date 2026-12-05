@@ -2,6 +2,7 @@ import contextlib
 import logging
 import os
 import platform
+import re
 import shlex
 import shutil
 import subprocess
@@ -41,9 +42,29 @@ def _settings():
     return sublime.load_settings("SSHubl.sublime-settings")
 
 
-# We double-quote OpenSSH option values to properly deal with white-spaces. From our tests, this is
-# the only way to correctly deal with UNIX **and** Windows once escaping has been done.
-OPENSSH_OPTION = '-o{0}="{1}"'
+def ssh_format_option(option: str, value: typing.Any) -> str:
+    """
+    This function prepares and normalizes OpenSSH options for CLI usage.
+
+    Strings are quoted (if needed), and booleans are mapped to "yes" or "no" for consistency.
+    """
+
+    # We quote OpenSSH option string values which contain white-spaces. From our tests, this
+    # is the only way to properly deal with them on UNIX and Windows once escaping has been done.
+    #
+    # So, why not quoting _all_ option values ?
+    # It turns out OpenSSH implements specific parsers (e.g. `convtime_double`, converting time
+    # strings to seconds), which don't necessarily support quotes.
+    # See <https://github.com/openssh/openssh-portable/blob/fa4b2a82/misc.c#L658-L754>.
+    if isinstance(value, str):
+        if re.search(r"\s", value):
+            value = platformlex.quote(value)
+
+    elif isinstance(value, bool):
+        value = "yes" if value else "no"
+
+    return f"-o{option}={value}"
+
 
 ssh_program = _settings().get("ssh_path") or shutil.which("ssh")
 sshfs_program = _settings().get("sshfs_path") or shutil.which("sshfs")
@@ -74,10 +95,10 @@ def get_base_ssh_cmd(
 
     base_ssh_cmd = [
         program_path,
-        OPENSSH_OPTION.format("ControlPath", sockets_path / str(identifier)),
-        # Prevent connection to fake 'destination" if control master is unavailable (inspired by
+        ssh_format_option("ControlPath", sockets_path / str(identifier)),
+        # Prevent connection to fake "destination" if control master is unavailable (inspired by
         # <https://serverfault.com/a/914779>)
-        OPENSSH_OPTION.format("ProxyCommand", "exit 1"),
+        ssh_format_option("ProxyCommand", "exit 1"),
         *args,
     ]
 
@@ -89,15 +110,24 @@ def get_base_ssh_cmd(
 
 
 def get_ssh_master_options(identifier: uuid.UUID) -> dict:
-    return {
+    ssh_master_options = {
         **_settings().get("ssh_options", {}),
         # enforce keep-alive for future sshfs usages (see upstream recommendations)
-        "ServerAliveInterval": str(_settings().get("ssh_server_alive_interval", 15)),
-        "ControlMaster": "auto",
-        "ControlPath": str(sockets_path / str(identifier)),
-        # keep connection opened for 1 minute (without new connection to control socket)
-        "ControlPersist": "60",
+        "ServerAliveInterval": _settings().get("ssh_server_alive_interval", 15),
     }
+
+    # XX : Win32-OpenSSH doesn't support "control master" feature at the moment (see #24).
+    if platform.system() != "Windows":
+        ssh_master_options.update(
+            {
+                "ControlMaster": "auto",
+                "ControlPath": sockets_path / str(identifier),
+                # keep connection opened for 1 minute (without new connection to control socket)
+                "ControlPersist": 60,
+            }
+        )
+
+    return ssh_master_options
 
 
 def ssh_connect(
@@ -178,20 +208,22 @@ def ssh_connect_interactive(
 
     ssh_options = get_ssh_master_options(identifier)
     if not _settings().get("ssh_host_authentication_for_localhost", True):
-        ssh_options["NoHostAuthenticationForLocalhost"] = "yes"
+        ssh_options["NoHostAuthenticationForLocalhost"] = True
 
     host, port, login, _ = parse_ssh_connection(connection_str)
 
+    shell_cmd = platformlex.join(
+        [
+            ssh_program,
+            f"-l{login}",
+            f"-p{port}",
+            *(ssh_format_option(key, value) for key, value in ssh_options.items()),
+            host,
+        ]
+    )
+
     terminus_open_args: typing.Dict[str, typing.Any] = {
-        "shell_cmd": platformlex.join(
-            [
-                ssh_program,
-                f"-l{login}",
-                f"-p{port}",
-                *[OPENSSH_OPTION.format(key, value) for key, value in ssh_options.items()],
-                host,
-            ]
-        ),
+        "shell_cmd": shell_cmd,
         "title": f"{login}@{format_ip_addr(host)}:{port}",
         "auto_close": "on_success",
         "post_view_hooks": [
@@ -215,6 +247,7 @@ def ssh_connect_interactive(
             "spell_check": False,
         }
 
+    _logger.debug("running 'terminus_open' command with shell_cmd=%s", shell_cmd)
     window.run_command("terminus_open", terminus_open_args)
 
 
@@ -483,6 +516,7 @@ def ssh_check_master(identifier: uuid.UUID) -> bool:
     try:
         subprocess.check_call(
             get_base_ssh_cmd(identifier, ("-O", "check")),
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
